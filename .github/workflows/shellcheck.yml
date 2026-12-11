@@ -13,6 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Sözdizimi
-        run: bash -n fortnite-arch.sh
+        run: bash -n fortnite-arch.sh && bash -n tests/run.sh
       - name: shellcheck
-        run: shellcheck --version && shellcheck fortnite-arch.sh
+        run: shellcheck --version && shellcheck fortnite-arch.sh && shellcheck -x tests/run.sh
+      - name: Testler
+        run: bash tests/run.sh
