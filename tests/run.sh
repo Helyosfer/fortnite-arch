@@ -47,6 +47,8 @@ test_nogame_resolved_by_eac_session() {
     expect_has test_nogame_resolved_by_eac_session "$out" 'NOGAME_RESOLVED=1'
     out=$(printf '%s\n' '10 S 1 0' '20 N 1 0' | analyze_events)
     expect_has test_nogame_unresolved "$out" 'NOGAME_RESOLVED=0'
+    out=$(printf '%s\n' '10 S 1 1' '20 N 1 1' | analyze_events)
+    expect_has test_nogame_on_eac_boot_ignored "$out" 'NOGAME_LAST= '
     out=$(printf '%s\n' '10 S 1 1' '20 E 1 1' | analyze_events)
     expect_has test_no_events_empty "$out" 'XID_LAST= '
 }
@@ -119,18 +121,22 @@ test_doctor_kernel_info_not_error() {
 # Sahte sistem: değişkenlerle doldurulur
 fake_layout() { # fstype source cmdline esp crypt(0/1)
     F_FSTYPE=$1 F_SOURCE=$2 F_ESP=$4 F_CRYPT=$5
+    F_ESPUUID=ESPUUID F_TARGETS=$'/\n/home\n/var/log' F_SWAP='' F_SWAPTARGET=''
     printf '%s\n' "$3" > "$TMP/cmdline"
     printf 'UUID=aaaa / btrfs rw,subvol=/@ 0 0\n' > "$TMP/fstab"
     CMDLINE_FILE=$TMP/cmdline FSTAB=$TMP/fstab
     _findmnt() {
         case "$*" in
             *FSTYPE,SOURCE*) echo "$F_FSTYPE $F_SOURCE" ;;
-            *'UUID /boot'*) echo ESPUUID ;;
+            *'-t vfat'*) printf '%s\n' "$F_ESPUUID" ;;
+            *'-rno TARGET'*) printf '%s\n' "$F_TARGETS" ;;
+            *'TARGET -T'*) echo "$F_SWAPTARGET" ;;
             *UUID*) echo ROOTUUID ;;
         esac
     }
     _lsblk() { if [ "$F_CRYPT" = 1 ]; then printf 'part\ncrypt\n'; else echo part; fi; }
     _bootctl_esp() { echo "$F_ESP"; }
+    _swapon() { if [ -n "$F_SWAP" ]; then echo "$F_SWAP"; fi; }
 }
 
 test_layout() {
@@ -164,6 +170,27 @@ test_layout() {
 
     fake_layout btrfs '/dev/x[/@]' 'root=x rw' /boot 0
     snapshot_layout; expect_eq test_layout_no_rootflags partial "$SNAP_MODE"
+
+    fake_layout btrfs '/dev/x[/@]' 'rootflags=subvol=@' /boot 0
+    F_ESPUUID=$'\nESPUUID'   # otomatik bağlanan /boot: autofs + vfat
+    snapshot_layout; expect_eq test_layout_automount_uuid ESPUUID "$ESP_UUID"
+    expect_eq test_layout_automount_mode btrfs "$SNAP_MODE"
+
+    fake_layout btrfs '/dev/x[/@]' 'rootflags=subvol=@' /boot 0
+    F_TARGETS=$'/\n/home\n/var'
+    snapshot_layout; expect_eq test_layout_separate_var partial "$SNAP_MODE"
+    expect_has test_layout_separate_var_reason "$SNAP_REASON" /var
+
+    fake_layout btrfs '/dev/x[/@]' 'rootflags=subvol=@' /boot 0
+    F_SWAP='/swapfile file' F_SWAPTARGET=/
+    snapshot_layout; expect_eq test_layout_swapfile partial "$SNAP_MODE"
+    fake_layout btrfs '/dev/x[/@]' 'rootflags=subvol=@' /boot 0
+    F_SWAP='/swap/swapfile file' F_SWAPTARGET=/swap
+    snapshot_layout; expect_eq test_layout_swapfile_own_subvol btrfs "$SNAP_MODE"
+
+    fake_layout btrfs '/dev/x[/@]' 'rootflags=subvol=@' /efi 0
+    snapshot_layout; expect_eq test_layout_esp_path /efi "$ESP_PATH"
+    expect_has test_restore_partial_efi "$(render_restore_partial TS /var/backups/fortnite-arch/TS)" '-C /mnt/efi'
 
     fake_layout ext4 '/dev/x' 'root=x' /boot 0
     snapshot_layout; expect_eq test_layout_ext4 partial "$SNAP_MODE"

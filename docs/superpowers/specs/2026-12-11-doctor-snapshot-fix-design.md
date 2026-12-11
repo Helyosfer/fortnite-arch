@@ -134,7 +134,9 @@ Akış:
    birim (`/@` gibi; iç içe değil, `subvolid=5` değil), `/proc/cmdline` içinde
    `rootflags=subvol=` var, `subvolid=` ne cmdline'da ne fstab'da geçiyor, kök aygıtı
    LUKS/dm-crypt değil (`lsblk -no TYPE` içinde `crypt` yok), EFI bölümü `/boot`'a
-   bağlı (`bootctl --print-esp-path` = `/boot`). Bunlardan biri tutmazsa kök snapshot'ı
+   bağlı (`bootctl --print-esp-path` = `/boot`), `/usr`, `/etc`, `/var`, `/var/lib`,
+   `/var/lib/pacman` ayrı bağlı değil, kökte etkin swap dosyası yok (kod incelemesinde
+   eklendi). Bunlardan biri tutmazsa kök snapshot'ı
    **alınmaz**, 3. adımdaki Btrfs olmayan yol izlenir ve nedeni yazılır. Diğer düzenler
    için ayrı geri yükleme talimatı yazılmaz (yanlış talimat, talimatsızlıktan tehlikeli).
 

@@ -43,7 +43,7 @@ SECURITY_DIR=${SECURITY_DIR:-/sys/kernel/security}
 PCI_DIR=${PCI_DIR:-/sys/bus/pci/devices}
 SNAP_DIR_NAME=@fortnite-arch
 PARTIAL_BACKUP_DIR=/var/backups/fortnite-arch
-ESP_RESTORE_COPY=/boot/fortnite-arch-GERI-YUKLE.txt
+RESTORE_COPY_NAME=fortnite-arch-GERI-YUKLE.txt
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 
 # doctor'ın doldurduğu durum (fix de okur)
@@ -55,6 +55,7 @@ _uname_r()     { uname -r; }
 _findmnt()     { findmnt "$@"; }
 _lsblk()       { lsblk "$@"; }
 _bootctl_esp() { bootctl --print-esp-path 2>/dev/null || echo '?'; }
+_swapon()      { swapon --show=NAME,TYPE --noheadings --raw 2>/dev/null || true; }
 
 if [ -t 1 ]; then
     C_OK=$'\e[32m' C_WARN=$'\e[33m' C_BAD=$'\e[31m' C_STEP=$'\e[1;36m' C_END=$'\e[0m'
@@ -315,7 +316,7 @@ analyze_events() {
     sort -n | awk '
         $2 == "X" { x[++nx] = $1 + 0; xl = $1 + 0 }
         $2 == "S" { if (!($3 in st)) st[$3] = $1 + 0 }
-        $2 == "N" { nl = $1 + 0 }
+        $2 == "N" && $4 == 0 { nl = $1 + 0 }
         $2 == "E" {
             if ($3 in st) {
                 clean = 1
@@ -562,12 +563,15 @@ cmd_doctor() {
 # Kökün düzenini inceler. Yalnızca geri yükleme talimatını güvenle yazabildiğimiz
 # basit düzende SNAP_MODE=btrfs olur; aksi hâlde partial ve SNAP_REASON dolar.
 snapshot_layout() {
-    SNAP_MODE=partial SNAP_REASON='' ROOT_DEV='' ROOT_SUBVOL='' ROOT_UUID='' ESP_UUID=''
-    local fstype src sub cmdline fsopts types esp
+    SNAP_MODE=partial SNAP_REASON='' ROOT_DEV='' ROOT_SUBVOL='' ROOT_UUID='' ESP_UUID='' ESP_PATH=/boot
+    local fstype src sub cmdline fsopts types esp targets p name type
 
+    esp=$(_bootctl_esp)
+    if [[ "$esp" == /* ]]; then ESP_PATH=$esp; fi
     read -r fstype src <<< "$(_findmnt -no FSTYPE,SOURCE / 2>/dev/null || true)"
-    ROOT_UUID=$(_findmnt -no UUID / 2>/dev/null || true)
-    ESP_UUID=$(_findmnt -no UUID /boot 2>/dev/null || true)
+    ROOT_UUID=$(_findmnt -no UUID / 2>/dev/null | tail -n1 || true)
+    # Otomatik bağlanan /boot'ta findmnt iki satır verir (autofs + vfat): vfat olanı al
+    ESP_UUID=$(_findmnt -no UUID -t vfat "$ESP_PATH" 2>/dev/null | tail -n1 || true)
 
     if [ "$fstype" != btrfs ]; then
         SNAP_REASON="kök dosya sistemi ${fstype:-bilinmiyor} (Btrfs değil)"; return 0
@@ -597,10 +601,25 @@ snapshot_layout() {
     if [[ "$types" == *crypt* ]]; then
         SNAP_REASON="kök diski şifreli (LUKS)"; return 0
     fi
-    esp=$(_bootctl_esp)
     if [ "$esp" != /boot ]; then
         SNAP_REASON="EFI bölümü /boot'a bağlı değil ($esp)"; return 0
     fi
+    # Bunlar ayrı bağlıysa geri yükleme pacman veritabanını ve paket dosyalarını
+    # birbirinden ayırır (paketler kurulu görünür ama dosyaları olmaz).
+    targets=$(_findmnt -rno TARGET 2>/dev/null || true)
+    targets+=$'\n'$(awk '$1 !~ /^#/ { print $2 }' "$FSTAB" 2>/dev/null || true)
+    for p in /usr /etc /var /var/lib /var/lib/pacman; do
+        if grep -qxF "$p" <<< "$targets"; then
+            SNAP_REASON="$p ayrı bağlanmış; kökle birlikte geri yüklenemez"; return 0
+        fi
+    done
+    # Btrfs, içinde etkin swap dosyası olan bir alt birimin snapshot'ını almaz.
+    while read -r name type; do
+        [ "$type" = file ] || continue
+        if [ "$(_findmnt -no TARGET -T "$name" 2>/dev/null || true)" = / ]; then
+            SNAP_REASON="kökte etkin bir swap dosyası var ($name)"; return 0
+        fi
+    done <<< "$(_swapon)"
     if [ -z "$ROOT_UUID" ] || [ -z "$ESP_UUID" ]; then
         SNAP_REASON="disk UUID'leri okunamadı"; return 0
     fi
@@ -640,19 +659,19 @@ EOF
 }
 
 render_restore_partial() {
-    local ts=$1 dir=$2
+    local ts=$1 dir=$2 uuid=${ESP_UUID:-BOLUM-UUID}
     cat <<EOF
 fortnite-arch geri yükleme talimatı (yedek: $ts)
 BU TALİMAT TEST EDİLMEDİ.
 
 Kök dosya sisteminin snapshot'ı ALINAMADI: $SNAP_REASON
 Bu yedekte yalnızca şunlar var:
-  $dir/boot.tar      (/boot içeriği, EFI/Microsoft hariç)
+  $dir/boot.tar      ($ESP_PATH içeriği, EFI/Microsoft hariç)
   $dir/paketler.txt  (pacman -Q çıktısı)
 
-/boot'u geri yüklemek için (kurulum USB'sinden, kök diskinizi /mnt'ye bağladıktan sonra):
-mount UUID=${ESP_UUID:-<EFI-bölümü-UUID>} /mnt/boot
-bsdtar -xf /mnt$dir/boot.tar -C /mnt/boot
+$ESP_PATH'yi geri yüklemek için (kurulum USB'sinden, kök diskinizi /mnt'ye bağladıktan sonra):
+mount UUID=$uuid /mnt$ESP_PATH   # BOLUM-UUID yazıyorsa: lsblk -f ile bulun
+bsdtar -xf /mnt$dir/boot.tar -C /mnt$ESP_PATH
 
 Paketleri eski sürümlerine döndürmek için paketler.txt'yi ve /var/cache/pacman/pkg
 içindeki eski paketleri kullanabilirsiniz (pacman -U).
@@ -667,7 +686,7 @@ cmd_snapshot() {
     step "Geri dönüş noktası (snapshot)"
     snapshot_layout
 
-    boot_size=$(as_root du -sb /boot | awk '{ print $1 }')
+    boot_size=$(as_root du -sb "$ESP_PATH" | awk '{ print $1 }')
     free=$(df --output=avail -B1 / | tail -n1 | tr -d ' ')
     if [ "$free" -lt $((boot_size * 2)) ]; then
         die "Yeterli boş yer yok (gereken: $((boot_size * 2 / 1048576)) MB)."
@@ -686,17 +705,22 @@ cmd_snapshot() {
         text=$(render_restore "$ts")
     else
         warn "Kökün snapshot'ı alınamıyor: $SNAP_REASON"
-        info "Yalnızca /boot yedeği ve paket listesi alınacak."
+        info "Yalnızca $ESP_PATH yedeği ve paket listesi alınacak."
         dir=$PARTIAL_BACKUP_DIR/$ts
         as_root mkdir -p "$dir"
         text=$(render_restore_partial "$ts" "$dir")
         rc=3
     fi
 
-    as_root bsdtar -cf "$dir/boot.tar" --exclude './EFI/Microsoft' -C /boot .
-    ok "/boot yedeklendi (EFI/Microsoft hariç)"
+    as_root bsdtar -cf "$dir/boot.tar" --exclude './EFI/Microsoft' -C "$ESP_PATH" .
+    ok "$ESP_PATH yedeklendi (EFI/Microsoft hariç)"
     pacman -Q | as_root tee "$dir/paketler.txt" >/dev/null
-    printf '%s\n' "$text" | as_root tee "$dir/GERI-YUKLE.txt" "$ESP_RESTORE_COPY" >/dev/null
+    printf '%s\n' "$text" | as_root tee "$dir/GERI-YUKLE.txt" >/dev/null
+    local copy=''
+    if [ -n "$ESP_UUID" ]; then
+        copy=$ESP_PATH/$RESTORE_COPY_NAME
+        printf '%s\n' "$text" | as_root tee "$copy" >/dev/null
+    fi
     ok "Paket listesi ve geri yükleme talimatı yazıldı"
 
     echo
@@ -705,8 +729,8 @@ cmd_snapshot() {
     echo "------------------------------------------------------------------------"
     echo
     warn "Bu talimatın fotoğrafını çekin veya bir USB'ye kaydedin."
-    info "Sistem açılmazsa diskteki kopyasına ulaşmak zor olur. Bir kopyası EFI"
-    info "bölümünde de var: $ESP_RESTORE_COPY"
+    info "Sistem açılmazsa diskteki kopyasına ulaşmak zor olur."
+    if [ -n "$copy" ]; then info "Bir kopyası EFI bölümünde de var: $copy"; fi
 
     if [ -n "$mnt" ]; then
         echo
