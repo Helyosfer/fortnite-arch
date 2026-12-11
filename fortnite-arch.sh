@@ -208,7 +208,8 @@ cmd_check() {
     fi
     if [ -n "$dkms_other" ]; then
         warn "Başka DKMS modülleri var. EAC açılışında bunlar yüklenmez:"
-        sed 's/^/              /' <<< "$dkms_other"
+        local line
+        while IFS= read -r line; do info "$line"; done <<< "$dkms_other"
     fi
 
     if has_cachyos_repo; then
@@ -287,9 +288,10 @@ fetch_eac_tools() {
     # LC_ALL=C: Türkçe sistemde gpg "Good signature" yerine "İyi imza" yazar
     out=$(LC_ALL=C pacman-key --verify "$file.sig" "$file" 2>&1) || die "İmza doğrulanamadı:
 $out"
-    grep -q 'Good signature' <<< "$out" && grep -q "$CACHY_KEY" <<< "$out" \
-        || die "Paket CachyOS anahtarıyla imzalanmamış:
+    if ! grep -q 'Good signature' <<< "$out" || ! grep -q "$CACHY_KEY" <<< "$out"; then
+        die "Paket CachyOS anahtarıyla imzalanmamış:
 $out"
+    fi
 
     bsdtar -xf "$file" -C "$dir" usr/bin/eac-setup usr/bin/eac-status
     basename "$url" | sed 's/\.pkg\.tar\.zst$//'
